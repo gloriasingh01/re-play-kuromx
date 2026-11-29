@@ -18,14 +18,18 @@ public class DominoProtocolManager : MonoBehaviour
     public float appleCatchRadius = 0.22f;
     public float metersPerDanda = 0.75f;
     public bool showStartPopup = true;
+    public bool reopenStartSelectionOnRestart = true;
 
     [Header("Pop-Up Durations")]
     public float missedPopupDuration = 1.4f;
     public float casualBannerDuration = 2.1f;
-    public float turnSwitchPopupDuration = 1.8f;
+    public float turnSwitchPopupDuration = 1.7f;
+    public float appleHitPopupDuration = 1.85f;
 
     [Header("Optional Vintage Font")]
     public Font customFont;
+
+    [HideInInspector] public bool isStartPopupOpen = true;
 
     private ShotChoice currentChoice = ShotChoice.RiskApple;
     private TreeAppleTarget[] cachedApples;
@@ -33,6 +37,7 @@ public class DominoProtocolManager : MonoBehaviour
     private string p1Name = "Player 1";
     private string p2Name = "Player 2";
 
+    private bool matchStarted = false;
     private int currentPlayer = 1;
     private int currentTurn = 1;
     private int extraChancesQueued = 0;
@@ -48,7 +53,6 @@ public class DominoProtocolManager : MonoBehaviour
     private bool hitAppleThisShot = false;
     private bool shotResolved = false;
 
-    private bool isStartPopupOpen = true;
     private bool isMatchOver = false;
 
     private bool showMissedPopup = false;
@@ -59,15 +63,19 @@ public class DominoProtocolManager : MonoBehaviour
 
     private bool showTurnSwitchPopup = false;
     private float turnSwitchPopupTimer = 0f;
-    private string turnSwitchTitle = "PLAYER 2'S TURN!";
-    private string turnSwitchSubtitle = "Turn 1/2 • Ready to strike";
+    private string turnSwitchTitle = "PLAYER 1'S TURN!";
+    private string turnSwitchSubtitle = "Turn 1/2 • Hit the apples on the RIGHT side!";
+
+    private bool showAppleHitPopup = false;
+    private float appleHitPopupTimer = 0f;
+    private string appleHitTitle = "HIT AN APPLE!";
+    private string appleHitSubtitle = "Hit 2 more on the RIGHT to win!";
 
     private float startPopupTimer = 0f;
     private float winnerPopupTimer = 0f;
 
-    private string statusBanner = "Choose your shot: Risk Apples or Casual Danda.";
+    private string statusBanner = "Make your selections, then press PLAY to start.";
 
-    // Terracotta & Sage Courtyard Palette
     private Texture2D cardBgTex;
     private Texture2D cardSelectedTex;
     private Texture2D sageTex;
@@ -110,7 +118,7 @@ public class DominoProtocolManager : MonoBehaviour
     {
         if (cachedApples == null || cachedApples.Length == 0)
         {
-            cachedApples = FindObjectsByType<TreeAppleTarget>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            cachedApples = FindObjectsByType<TreeAppleTarget>(FindObjectsInactive.Include);
         }
 
         bool enableApples = (currentChoice == ShotChoice.RiskApple);
@@ -131,24 +139,43 @@ public class DominoProtocolManager : MonoBehaviour
 
     private void TriggerCasualModePopup()
     {
+        if (!matchStarted || isStartPopupOpen) return;
         showMissedPopup = false;
         showTurnSwitchPopup = false;
+        showAppleHitPopup = false;
         showCasualBannerPopup = true;
         casualBannerTimer = casualBannerDuration;
     }
 
-    private void TriggerTurnSwitchPopup(int nextPlayerIdx)
+    private void TriggerTurnSwitchPopup(int playerIdx)
     {
+        if (!matchStarted || isStartPopupOpen) return;
         showMissedPopup = false;
         showCasualBannerPopup = false;
+        showAppleHitPopup = false;
         showTurnSwitchPopup = true;
         turnSwitchPopupTimer = turnSwitchPopupDuration;
 
-        string nextName = GetPlayerName(nextPlayerIdx);
-        turnSwitchTitle = $"{nextName.ToUpper()}'S TURN!";
+        string pName = GetPlayerName(playerIdx);
+        turnSwitchTitle = $"{pName.ToUpper()}'S TURN!";
         turnSwitchSubtitle = currentChoice == ShotChoice.CasualDanda
             ? $"Turn 1/{Mathf.Max(1, turnsPerPlayer)} • Throw as far as you can!"
-            : $"Turn 1/{Mathf.Max(1, turnsPerPlayer)} • Aim for apples or Dandas";
+            : $"Turn 1/{Mathf.Max(1, turnsPerPlayer)} • Hit the apples on the RIGHT side!";
+    }
+
+    private void TriggerAppleHitMilestonePopup(int currentStreak, int requiredStreak)
+    {
+        int remaining = Mathf.Max(1, requiredStreak - currentStreak);
+        showMissedPopup = false;
+        showCasualBannerPopup = false;
+        showTurnSwitchPopup = false;
+        showAppleHitPopup = true;
+        appleHitPopupTimer = appleHitPopupDuration;
+
+        appleHitTitle = "HIT AN APPLE!";
+        appleHitSubtitle = remaining == 1
+            ? "Hit 1 more on the RIGHT to win!"
+            : $"Hit {remaining} more on the RIGHT to win!";
     }
 
     private void SelectShotChoice(ShotChoice choice, bool showPopupIfCasual)
@@ -161,7 +188,7 @@ public class DominoProtocolManager : MonoBehaviour
             appleStreak = 0;
             extraChancesQueued = 0;
             statusBanner = "CASUAL DANDA: Apples disabled — throw as far as you can to win!";
-            if (showPopupIfCasual && !isStartPopupOpen)
+            if (showPopupIfCasual && matchStarted && !isStartPopupOpen)
             {
                 TriggerCasualModePopup();
             }
@@ -169,12 +196,24 @@ public class DominoProtocolManager : MonoBehaviour
         else
         {
             showCasualBannerPopup = false;
-            statusBanner = "RISK APPLES: +1 chance per hit, 3 in a row = WIN; miss = -10 Dandas & lose chance.";
+            statusBanner = "RISK APPLES: Hit the apples on the RIGHT side! +1 chance per hit, 3 in a row = WIN.";
+        }
+    }
+
+    public void RestartMatchFromPlayAgain()
+    {
+        bool openStart = reopenStartSelectionOnRestart;
+        StartNewMatch(openStart);
+
+        if (gilliLauncher != null)
+        {
+            gilliLauncher.HandleExternalRestart(openStart);
         }
     }
 
     public void StartNewMatch(bool openStart)
     {
+        matchStarted = !openStart;
         currentPlayer = 1;
         currentTurn = 1;
         extraChancesQueued = 0;
@@ -190,6 +229,7 @@ public class DominoProtocolManager : MonoBehaviour
         showMissedPopup = false;
         showCasualBannerPopup = false;
         showTurnSwitchPopup = false;
+        showAppleHitPopup = false;
         isMatchOver = false;
         isStartPopupOpen = openStart;
         startPopupTimer = 0f;
@@ -197,24 +237,29 @@ public class DominoProtocolManager : MonoBehaviour
 
         if (gilliTransform != null)
         {
+            Rigidbody rb = gilliTransform.GetComponent<Rigidbody>();
+            if (rb != null)
+            {
+                rb.linearVelocity = Vector3.zero;
+                rb.angularVelocity = Vector3.zero;
+                rb.isKinematic = true;
+            }
             shotStartPos = gilliTransform.position;
         }
 
         SyncApplesWithChoice();
 
-        if (!openStart)
+        if (matchStarted)
         {
-            if (currentChoice == ShotChoice.CasualDanda)
-            {
-                TriggerCasualModePopup();
-            }
-            else
-            {
-                TriggerTurnSwitchPopup(1);
-            }
+            TriggerTurnSwitchPopup(1);
+            statusBanner = currentChoice == ShotChoice.RiskApple
+                ? $"{GetPlayerName(1)} Turn 1/{Mathf.Max(1, turnsPerPlayer)} — Hit the apples on the RIGHT side!"
+                : $"{GetPlayerName(1)} Turn 1/{Mathf.Max(1, turnsPerPlayer)} — Ready to strike!";
         }
-
-        statusBanner = $"{GetPlayerName(1)} Turn 1/{Mathf.Max(1, turnsPerPlayer)} — Ready to strike!";
+        else
+        {
+            statusBanner = "Make your selections, then press PLAY to start.";
+        }
     }
 
     void Update()
@@ -242,28 +287,25 @@ public class DominoProtocolManager : MonoBehaviour
         if (showMissedPopup)
         {
             missedPopupTimer -= Time.unscaledDeltaTime;
-            if (missedPopupTimer <= 0f)
-            {
-                showMissedPopup = false;
-            }
+            if (missedPopupTimer <= 0f) showMissedPopup = false;
         }
 
         if (showCasualBannerPopup)
         {
             casualBannerTimer -= Time.unscaledDeltaTime;
-            if (casualBannerTimer <= 0f)
-            {
-                showCasualBannerPopup = false;
-            }
+            if (casualBannerTimer <= 0f) showCasualBannerPopup = false;
         }
 
         if (showTurnSwitchPopup)
         {
             turnSwitchPopupTimer -= Time.unscaledDeltaTime;
-            if (turnSwitchPopupTimer <= 0f)
-            {
-                showTurnSwitchPopup = false;
-            }
+            if (turnSwitchPopupTimer <= 0f) showTurnSwitchPopup = false;
+        }
+
+        if (showAppleHitPopup)
+        {
+            appleHitPopupTimer -= Time.unscaledDeltaTime;
+            if (appleHitPopupTimer <= 0f) showAppleHitPopup = false;
         }
 
         if (isMatchOver)
@@ -271,8 +313,7 @@ public class DominoProtocolManager : MonoBehaviour
             winnerPopupTimer += Time.unscaledDeltaTime;
             if (Input.GetKeyDown(KeyCode.R))
             {
-                // Restart directly without reopening the start choice pop-up
-                StartNewMatch(false);
+                RestartMatchFromPlayAgain();
             }
             return;
         }
@@ -298,6 +339,7 @@ public class DominoProtocolManager : MonoBehaviour
             shotResolved = false;
             shotStartPos = gilliTransform.position;
             showTurnSwitchPopup = false;
+            showCasualBannerPopup = false;
         }
 
         if (trackingShot && !shotResolved)
@@ -308,7 +350,7 @@ public class DominoProtocolManager : MonoBehaviour
             }
 
             bool stopped = rb == null || rb.isKinematic || rb.linearVelocity.magnitude < 0.15f;
-            if (stopped && Input.GetKeyDown(KeyCode.R))
+            if (stopped && (gilliLauncher == null || Input.GetKeyDown(KeyCode.R)))
             {
                 ResolveCurrentShot();
             }
@@ -325,23 +367,27 @@ public class DominoProtocolManager : MonoBehaviour
         p2Name = GetPlayerName(2);
         GUIUtility.keyboardControl = 0;
         isStartPopupOpen = false;
-        SyncApplesWithChoice();
+        matchStarted = true;
+        currentPlayer = 1;
+        currentTurn = 1;
 
-        if (currentChoice == ShotChoice.CasualDanda)
+        if (gilliTransform != null)
         {
-            TriggerCasualModePopup();
+            shotStartPos = gilliTransform.position;
         }
-        else
-        {
-            TriggerTurnSwitchPopup(1);
-        }
+
+        SyncApplesWithChoice();
+        TriggerTurnSwitchPopup(1);
+        statusBanner = currentChoice == ShotChoice.RiskApple
+            ? $"{GetPlayerName(1)} Turn 1/{Mathf.Max(1, turnsPerPlayer)} — Hit the apples on the RIGHT side!"
+            : $"{GetPlayerName(1)} Turn 1/{Mathf.Max(1, turnsPerPlayer)} — Ready to strike!";
     }
 
     private void CheckAppleProximityHit()
     {
         if (currentChoice != ShotChoice.RiskApple) return;
 
-        TreeAppleTarget[] apples = FindObjectsByType<TreeAppleTarget>(FindObjectsSortMode.None);
+        TreeAppleTarget[] apples = FindObjectsByType<TreeAppleTarget>();
         float radius = Mathf.Max(0.15f, appleCatchRadius);
 
         for (int i = 0; i < apples.Length; i++)
@@ -375,8 +421,9 @@ public class DominoProtocolManager : MonoBehaviour
         {
             instantWinner = currentPlayer;
             isMatchOver = true;
+            showAppleHitPopup = false;
             winnerPopupTimer = 0f;
-            statusBanner = $"{GetActivePlayerName()} hit {reqStreak} apples in a row and wins!";
+            statusBanner = $"WINNER! {GetActivePlayerName()} hit {reqStreak} apples in a row!";
             return;
         }
 
@@ -385,7 +432,8 @@ public class DominoProtocolManager : MonoBehaviour
             extraChancesQueued++;
         }
 
-        statusBanner = $"APPLE HIT ({appleLabel})! +{dandasEarned:F1} Dandas, +1 chance, streak {appleStreak}/{reqStreak}.";
+        TriggerAppleHitMilestonePopup(appleStreak, reqStreak);
+        statusBanner = $"HIT AN APPLE! {appleHitSubtitle} (+{dandasEarned:F1} Dandas, +1 chance)";
     }
 
     private float ComputeShotDandas()
@@ -427,7 +475,7 @@ public class DominoProtocolManager : MonoBehaviour
             AddDandasToPlayer(currentPlayer, -appleMissPenaltyDandas);
             showMissedPopup = true;
             missedPopupTimer = missedPopupDuration;
-            statusBanner = $"MISSED! Lost chance & -{appleMissPenaltyDandas:F0} Dandas.";
+            statusBanner = $"MISSED! Hit the apples on the RIGHT side • -{appleMissPenaltyDandas:F0} Dandas.";
         }
 
         if (p1TotalDandas >= targetWinDandas || p2TotalDandas >= targetWinDandas)
@@ -446,7 +494,9 @@ public class DominoProtocolManager : MonoBehaviour
         {
             extraChancesQueued--;
             extraChancesUsed++;
-            statusBanner = $"{GetActivePlayerName()} takes extra chance!";
+            statusBanner = currentChoice == ShotChoice.RiskApple
+                ? $"{GetActivePlayerName()} takes extra chance — aim for the apples on the RIGHT!"
+                : $"{GetActivePlayerName()} takes extra chance!";
             return;
         }
 
@@ -454,7 +504,9 @@ public class DominoProtocolManager : MonoBehaviour
         if (currentTurn < Mathf.Max(1, turnsPerPlayer))
         {
             currentTurn++;
-            statusBanner = $"{GetActivePlayerName()} — Turn {currentTurn}/{Mathf.Max(1, turnsPerPlayer)}";
+            statusBanner = currentChoice == ShotChoice.RiskApple
+                ? $"{GetActivePlayerName()} — Turn {currentTurn}/{Mathf.Max(1, turnsPerPlayer)} • Hit apples on the RIGHT!"
+                : $"{GetActivePlayerName()} — Turn {currentTurn}/{Mathf.Max(1, turnsPerPlayer)}";
         }
         else
         {
@@ -462,7 +514,9 @@ public class DominoProtocolManager : MonoBehaviour
             currentTurn = 1;
             appleStreak = 0;
             TriggerTurnSwitchPopup(currentPlayer);
-            statusBanner = $"{GetActivePlayerName()}'s Turn (1/{Mathf.Max(1, turnsPerPlayer)})";
+            statusBanner = currentChoice == ShotChoice.RiskApple
+                ? $"{GetActivePlayerName()}'s Turn (1/{Mathf.Max(1, turnsPerPlayer)}) • Hit apples on the RIGHT!"
+                : $"{GetActivePlayerName()}'s Turn (1/{Mathf.Max(1, turnsPerPlayer)})";
         }
     }
 
@@ -537,25 +591,31 @@ public class DominoProtocolManager : MonoBehaviour
         if (isStartPopupOpen)
         {
             DrawVintageChoicePopup();
+            return;
         }
-        else if (isMatchOver)
+
+        if (isMatchOver)
         {
             DrawVintageWinnerPopup();
+            return;
         }
-        else
+
+        if (showAppleHitPopup)
         {
-            if (showTurnSwitchPopup)
-            {
-                DrawTurnSwitchPopup();
-            }
-            if (showCasualBannerPopup)
-            {
-                DrawCasualDistancePopup();
-            }
-            if (showMissedPopup)
-            {
-                DrawVintageMissedPopup();
-            }
+            DrawAppleHitMilestonePopup();
+        }
+        else if (showTurnSwitchPopup)
+        {
+            DrawTurnSwitchPopup();
+        }
+        else if (showCasualBannerPopup)
+        {
+            DrawCasualDistancePopup();
+        }
+
+        if (showMissedPopup)
+        {
+            DrawVintageMissedPopup();
         }
     }
 
@@ -566,8 +626,8 @@ public class DominoProtocolManager : MonoBehaviour
         float popT = Mathf.Clamp01(startPopupTimer / 0.24f);
         float scale = Mathf.Lerp(0.90f, 1.0f, 1f - Mathf.Pow(1f - popT, 3f));
 
-        float baseW = 660f;
-        float baseH = 410f;
+        float baseW = Mathf.Min(660f, Screen.width - 32f);
+        float baseH = Mathf.Min(410f, Screen.height - 32f);
         float w = baseW * scale;
         float h = baseH * scale;
         float x = (Screen.width - w) * 0.5f;
@@ -595,12 +655,11 @@ public class DominoProtocolManager : MonoBehaviour
         GUIStyle rules = MakeStyle(Mathf.RoundToInt(14 * scale), TextAnchor.MiddleCenter, FontStyle.Normal);
         DrawShadowLabel(
             new Rect(x + 32f, y + 74f * scale, w - 64f, 36f * scale),
-            $"{turnsPerPlayer} turns each toward {targetWinDandas:F0} Dandas. Hit {applesInRowForInstantWin} apples in a row to win immediately!",
+            $"{turnsPerPlayer} turns each toward {targetWinDandas:F0} Dandas. Hit {applesInRowForInstantWin} apples on the RIGHT in a row to win!",
             rules,
             new Color(0.92f, 0.85f, 0.68f)
         );
 
-        // Player Name Inputs
         GUIStyle nameLbl = MakeStyle(Mathf.RoundToInt(14 * scale), TextAnchor.MiddleLeft);
         GUIStyle fieldStyle = new GUIStyle(GUI.skin.textField)
         {
@@ -627,7 +686,6 @@ public class DominoProtocolManager : MonoBehaviour
         GUI.DrawTexture(new Rect(p2Rect.x - 1.5f, p2Rect.y - 1.5f, p2Rect.width + 3f, p2Rect.height + 3f), sageTex);
         p2Name = GUI.TextField(p2Rect, p2Name, 16, fieldStyle);
 
-        // Two Risk Cards
         float gap = 18f * scale;
         float optW = (w - 76f * scale - gap) * 0.5f;
         float optH = 142f * scale;
@@ -643,8 +701,8 @@ public class DominoProtocolManager : MonoBehaviour
             accent: new Color(0.95f, 0.68f, 0.25f),
             badge: "[1]  HIGH RISK",
             heading: "Risk Apples",
-            line1: "+1 extra chance per apple hit",
-            line2: $"{applesInRowForInstantWin} streak = WIN • Miss = -{appleMissPenaltyDandas:F0} Dandas",
+            line1: "Hit the apples on the RIGHT side!",
+            line2: $"+1 chance/hit • {applesInRowForInstantWin} streak = WIN • Miss = -{appleMissPenaltyDandas:F0}",
             onClick: () => SelectShotChoice(ShotChoice.RiskApple, false)
         );
 
@@ -660,7 +718,7 @@ public class DominoProtocolManager : MonoBehaviour
             onClick: () => SelectShotChoice(ShotChoice.CasualDanda, false)
         );
 
-        float btnW = 280f * scale;
+        float btnW = Mathf.Min(280f * scale, w - 60f);
         float btnH = 46f * scale;
         Rect btnRect = new Rect(x + (w - btnW) * 0.5f, y + h - 66f * scale, btnW, btnH);
 
@@ -721,12 +779,45 @@ public class DominoProtocolManager : MonoBehaviour
         }
     }
 
+    private void DrawAppleHitMilestonePopup()
+    {
+        float age = Mathf.Max(0f, appleHitPopupDuration - appleHitPopupTimer);
+        float popScale = Mathf.Lerp(0.84f, 1.0f, 1f - Mathf.Pow(1f - Mathf.Clamp01(age / 0.18f), 3f));
+
+        float w = Mathf.Min(500f, Screen.width - 32f) * popScale;
+        float h = 112f * popScale;
+        float x = (Screen.width - w) * 0.5f;
+        float y = Screen.height * 0.22f;
+
+        Color hitAccent = appleStreak >= Mathf.Max(3, applesInRowForInstantWin) - 1
+            ? new Color(0.98f, 0.76f, 0.28f)
+            : new Color(0.56f, 0.88f, 0.64f);
+
+        DrawVintageFrame(new Rect(x, y, w, h), hitAccent, 3f);
+
+        GUIStyle hTitle = MakeStyle(Mathf.RoundToInt(28 * popScale), TextAnchor.MiddleCenter);
+        DrawShadowLabel(
+            new Rect(x + 14f, y + 14f * popScale, w - 28f, 38f * popScale),
+            appleHitTitle,
+            hTitle,
+            hitAccent
+        );
+
+        GUIStyle hSub = MakeStyle(Mathf.RoundToInt(18 * popScale), TextAnchor.MiddleCenter);
+        DrawShadowLabel(
+            new Rect(x + 14f, y + 54f * popScale, w - 28f, 34f * popScale),
+            appleHitSubtitle,
+            hSub,
+            new Color(0.99f, 0.94f, 0.78f)
+        );
+    }
+
     private void DrawTurnSwitchPopup()
     {
         float age = Mathf.Max(0f, turnSwitchPopupDuration - turnSwitchPopupTimer);
         float popScale = Mathf.Lerp(0.85f, 1.0f, 1f - Mathf.Pow(1f - Mathf.Clamp01(age / 0.18f), 3f));
 
-        float w = 480f * popScale;
+        float w = Mathf.Min(480f, Screen.width - 32f) * popScale;
         float h = 104f * popScale;
         float x = (Screen.width - w) * 0.5f;
         float y = Screen.height * 0.22f;
@@ -756,7 +847,7 @@ public class DominoProtocolManager : MonoBehaviour
         float age = Mathf.Max(0f, casualBannerDuration - casualBannerTimer);
         float popScale = Mathf.Lerp(0.86f, 1.0f, 1f - Mathf.Pow(1f - Mathf.Clamp01(age / 0.18f), 3f));
 
-        float w = 540f * popScale;
+        float w = Mathf.Min(540f, Screen.width - 32f) * popScale;
         float h = 104f * popScale;
         float x = (Screen.width - w) * 0.5f;
         float y = Screen.height * 0.22f;
@@ -787,7 +878,7 @@ public class DominoProtocolManager : MonoBehaviour
         float popScale = Mathf.Lerp(0.86f, 1.0f, 1f - Mathf.Pow(1f - Mathf.Clamp01(age / 0.16f), 3f));
         float sway = Mathf.Sin(Time.unscaledTime * 36f) * 4f * Mathf.Clamp01(missedPopupTimer / 0.6f);
 
-        float w = 440f * popScale;
+        float w = Mathf.Min(440f, Screen.width - 32f) * popScale;
         float h = 96f * popScale;
         float x = (Screen.width - w) * 0.5f + sway;
         float y = Screen.height * 0.22f;
@@ -800,7 +891,7 @@ public class DominoProtocolManager : MonoBehaviour
         GUIStyle mSub = MakeStyle(Mathf.RoundToInt(14 * popScale), TextAnchor.MiddleCenter, FontStyle.Normal);
         DrawShadowLabel(
             new Rect(x + 12f, y + 52f * popScale, w - 24f, 28f * popScale),
-            $"Chance lost  •  -{appleMissPenaltyDandas:F0} Dandas",
+            $"Aim for apples on the RIGHT  •  -{appleMissPenaltyDandas:F0} Dandas",
             mSub,
             new Color(0.95f, 0.87f, 0.68f)
         );
@@ -813,8 +904,8 @@ public class DominoProtocolManager : MonoBehaviour
 
         GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), dimTex);
 
-        float w = 560f * popScale;
-        float h = 290f * popScale;
+        float w = Mathf.Min(560f, Screen.width - 32f) * popScale;
+        float h = Mathf.Min(295f, Screen.height - 32f) * popScale;
         float x = (Screen.width - w) * 0.5f;
         float y = (Screen.height - h) * 0.5f + bob * 0.35f;
 
@@ -823,11 +914,11 @@ public class DominoProtocolManager : MonoBehaviour
         string p1Label = GetPlayerName(1);
         string p2Label = GetPlayerName(2);
 
-        string winnerLabel;
+        string winnerLabel = "WINNER!";
         string subtitle;
         if (instantWinner > 0)
         {
-            winnerLabel = $"{GetPlayerName(instantWinner).ToUpper()} WINS!";
+            winnerLabel = $"WINNER! — {GetPlayerName(instantWinner).ToUpper()}";
             subtitle = $"{applesInRowForInstantWin} Apples in a Row";
         }
         else if (Mathf.Abs(p1TotalDandas - p2TotalDandas) < 0.01f)
@@ -838,14 +929,14 @@ public class DominoProtocolManager : MonoBehaviour
         else
         {
             int winIdx = p1TotalDandas > p2TotalDandas ? 1 : 2;
-            winnerLabel = $"{GetPlayerName(winIdx).ToUpper()} WINS!";
+            winnerLabel = $"WINNER! — {GetPlayerName(winIdx).ToUpper()}";
             subtitle = $"{Mathf.Max(p1TotalDandas, p2TotalDandas):F1} Dandas";
         }
 
         GUIStyle crown = MakeStyle(Mathf.RoundToInt(13 * popScale), TextAnchor.MiddleCenter);
         DrawShadowLabel(new Rect(x + 20f, y + (22f + bob * 0.4f) * popScale, w - 40f, 20f * popScale), "✦  COURTYARD CHAMPION  ✦", crown, new Color(0.88f, 0.68f, 0.30f));
 
-        GUIStyle winTitle = MakeStyle(Mathf.RoundToInt(32 * popScale), TextAnchor.MiddleCenter);
+        GUIStyle winTitle = MakeStyle(Mathf.RoundToInt(30 * popScale), TextAnchor.MiddleCenter);
         DrawShadowLabel(new Rect(x + 20f, y + 44f * popScale, w - 40f, 42f * popScale), winnerLabel, winTitle, new Color(0.62f, 0.92f, 0.70f));
 
         GUIStyle winSub = MakeStyle(Mathf.RoundToInt(16 * popScale), TextAnchor.MiddleCenter);
@@ -857,7 +948,7 @@ public class DominoProtocolManager : MonoBehaviour
             new Color(0.86f, 0.77f, 0.58f)
         );
 
-        float btnW = 240f * popScale;
+        float btnW = Mathf.Min(240f * popScale, w - 48f);
         float btnH = 42f * popScale;
         Rect btnRect = new Rect(x + (w - btnW) * 0.5f, y + h - 66f * popScale, btnW, btnH);
 
@@ -866,7 +957,7 @@ public class DominoProtocolManager : MonoBehaviour
 
         if (GUI.Button(btnRect, GUIContent.none, GUIStyle.none))
         {
-            StartNewMatch(false);
+            RestartMatchFromPlayAgain();
         }
 
         DrawShadowLabel(btnRect, "PLAY AGAIN  [R]", MakeStyle(Mathf.RoundToInt(15 * popScale), TextAnchor.MiddleCenter), new Color(0.98f, 0.95f, 0.84f));

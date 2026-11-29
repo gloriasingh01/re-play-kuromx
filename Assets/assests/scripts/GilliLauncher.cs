@@ -14,6 +14,13 @@ public class GilliLauncher : MonoBehaviour
     public float appleHitBonusDandas = 15f;
     public float appleMissPenaltyDandas = 10f;
     public bool showStartPopup = true;
+    public bool useOwnStartPopup = false;
+    public bool reopenStartSelectionOnRestart = true;
+
+    [Header("Right-Click Power Pop-Up")]
+    public bool showRightClickPowerPopup = true;
+    public bool keepPowerPopupThroughoutMatch = true;
+    public float rightClickPowerPopupDuration = 4.8f;
 
     [Header("Ready Position Relative to Camera Look")]
     public bool followCameraWhenReady = true;
@@ -24,18 +31,18 @@ public class GilliLauncher : MonoBehaviour
     [Header("Launch Force & Angle Variations")]
     public float minLaunchForce = 2.0f;
     public float maxLaunchForce = 7.5f;
-    public float chargeSpeed = 1.25f;
+    public float chargeSpeed = 0.72f;
     [Range(0.06f, 0.85f)] public float baseLoft = 0.38f;
     [Range(0.25f, 1.35f)] public float highLobLoft = 1.05f;
     [Range(0.4f, 1.4f)] public float highLobForceScale = 0.78f;
     public float angleAdjustSpeed = 0.65f;
     public float highLobLoftAdjustSpeed = 0.24f;
-    [Range(0.1f, 1f)] public float highLobChargeSpeedScale = 0.65f;
+    [Range(0.1f, 1f)] public float highLobChargeSpeedScale = 0.72f;
     public float gilliMass = 0.45f;
 
-    [Header("Mouse Aim Adjustment")]
+    [Header("Mouse & Touch Aim Adjustment")]
     public bool enableMouseAimAdjust = true;
-    public bool requireMouseButtonForMouseAim = false;
+    public bool requireMouseButtonForMouseAim = true;
     public bool showPreviewArcWhileSteering = true;
     public float mouseAimYawSensitivity = 18f;
     public float mouseAimLoftSensitivity = 0.42f;
@@ -47,9 +54,9 @@ public class GilliLauncher : MonoBehaviour
     [Header("Domino Protocol (Apple Streak + Speed Boost)")]
     public bool enableDominoProtocol = true;
     public int applesInRowForInstantWin = 3;
-    public float appleCatchRadius = 0.55f;
-    public float appleMagnetPullRadius = 0.85f;
-    public float appleMagnetPullForce = 4f;
+    public float appleCatchRadius = 0.22f;
+    public float appleMagnetPullRadius = 0.22f;
+    public float appleMagnetPullForce = 0f;
     public float appleSpeedBoostMultiplier = 1.25f;
     public float appleFlightSpeedBoost = 1.35f;
     public float treeTargetDandaMultiplier = 1.25f;
@@ -67,16 +74,16 @@ public class GilliLauncher : MonoBehaviour
 
     [Header("Natural Strike & Bounce Variations")]
     public float flickSpinStrength = 14f;
-    [Range(0f, 1f)] public float strikeVariationAmount = 0.35f;
+    [Range(0f, 1f)] public float strikeVariationAmount = 0.45f;
     public float sideCurveStrength = 1.4f;
 
     [Header("Ground Lock Behavior")]
     public bool freezeImmediatelyOnGroundTouch = true;
 
     [Header("Trajectory Arc Preview")]
-    public int arcSegments = 28;
-    public float arcTimeStep = 0.055f;
-    public float arcWidth = 0.05f;
+    public int arcSegments = 12;
+    public float arcTimeStep = 0.025f;
+    public float arcWidth = 0.025f;
 
     [Header("Ground Settling")]
     public float airLinearDamping = 0.12f;
@@ -103,6 +110,9 @@ public class GilliLauncher : MonoBehaviour
     private Transform playerPivot;
     private Camera activeCam;
     private LineRenderer aimLine;
+    private DominoProtocolManager protocolManager;
+    private TreeAppleTarget[] cachedAppleTargets;
+    private float nextAppleCacheRefreshTime = 0f;
 
     private Vector3 initialWorldPos;
     private Quaternion initialWorldRot;
@@ -122,7 +132,6 @@ public class GilliLauncher : MonoBehaviour
     private bool hitAppleThisShot = false;
     private bool currentShotBanked = false;
 
-    private DominoOutcomeState pendingNextShotState = DominoOutcomeState.None;
     private float nextShotForceModifier = 1f;
     private float nextShotSpinModifier = 1f;
     private float activeSpeedBoostModifier = 1f;
@@ -131,15 +140,19 @@ public class GilliLauncher : MonoBehaviour
     private int extraChancesUsedThisTurn = 0;
     private int consecutiveApplesHit = 0;
     private int instantWinPlayer = 0;
-    private string dominoBannerText = "DOMINO READY: Risk apples for +1 chance & speed • 3 in a row = WIN";
+    private string dominoBannerText = "APPLE MODE: Hit the apples on the RIGHT side • 3 in a row = WIN";
 
     private bool showMissedPopup = false;
     private float missedPopupStartTime = -1f;
-    private string missedPopupDetail = "-10 Dandas Penalty • Normal Danda distance counted";
+    private string missedPopupDetail = "-10 Dandas Penalty • Hit the apples on the RIGHT side";
+
+    private bool showPowerTipPopup = false;
+    private float powerTipStartTime = -1f;
 
     private string player1Name = "Player 1";
     private string player2Name = "Player 2";
 
+    private bool matchStarted = false;
     private bool isAiming = false;
     private bool isLaunched = false;
     private bool isSettled = false;
@@ -155,15 +168,56 @@ public class GilliLauncher : MonoBehaviour
     private float p1TotalDandas = 0f;
     private float p2TotalDandas = 0f;
 
-    // Terracotta & Sage Courtyard Palette
     private Texture2D hudOuterFrameTex;
     private Texture2D hudInnerBorderTex;
     private Texture2D hudCardBgTex;
     private Texture2D hudFillTex;
     private Texture2D hudDimTex;
     private Texture2D hudSelectedCardTex;
-    private Texture2D hudInputBgTex;
     private Font cachedHudFont;
+
+    private GUIStyle cachedLeftLabelStyle;
+    private GUIStyle cachedCenterLabelStyle;
+    private GUIStyle cachedRightLabelStyle;
+
+    private bool HasActiveExternalManager()
+    {
+        if (protocolManager == null)
+        {
+            protocolManager = Object.FindAnyObjectByType<DominoProtocolManager>();
+        }
+        return protocolManager != null && protocolManager.isActiveAndEnabled;
+    }
+
+    private bool IsWaitingOnExternalStartPopup()
+    {
+        return HasActiveExternalManager() && protocolManager.isStartPopupOpen;
+    }
+
+    public void HandleExternalRestart(bool openSelectionPopup)
+    {
+        bool openOwnPopup = openSelectionPopup && !HasActiveExternalManager();
+        StartFreshMatch(openOwnPopup, beginTurnImmediately: !openOwnPopup && !HasActiveExternalManager());
+    }
+
+    private void TriggerRestartFromEndScreen()
+    {
+        if (HasActiveExternalManager())
+        {
+            protocolManager.RestartMatchFromPlayAgain();
+            return;
+        }
+
+        bool openOwnPopup = reopenStartSelectionOnRestart;
+        StartFreshMatch(openOwnPopup, beginTurnImmediately: !openOwnPopup);
+    }
+
+    private void TriggerRightClickPowerPopup()
+    {
+        if (!showRightClickPowerPopup) return;
+        showPowerTipPopup = true;
+        powerTipStartTime = Time.unscaledTime;
+    }
 
     private string GetPlayerName(int playerIndex)
     {
@@ -183,9 +237,10 @@ public class GilliLauncher : MonoBehaviour
 
     private void TriggerMissedPopup(float dandasEarned)
     {
+        if (!enableDominoProtocol) return;
         showMissedPopup = true;
         missedPopupStartTime = Time.unscaledTime;
-        missedPopupDetail = $"-{appleMissPenaltyDandas:F0} Dandas Penalty • +{dandasEarned:F1} Dandas Counted";
+        missedPopupDetail = $"-{appleMissPenaltyDandas:F0} Dandas • Hit apples on the RIGHT (+{dandasEarned:F1})";
     }
 
     private void BeginMatchOver()
@@ -194,6 +249,7 @@ public class GilliLauncher : MonoBehaviour
         isMatchOver = true;
         isAiming = false;
         showMissedPopup = false;
+        showPowerTipPopup = false;
         winnerPopupOpenTime = Time.unscaledTime;
         if (aimLine != null) aimLine.enabled = false;
     }
@@ -206,6 +262,40 @@ public class GilliLauncher : MonoBehaviour
         {
             BeginMatchOver();
             return true;
+        }
+        return false;
+    }
+
+    private bool IsChargePressedDown()
+    {
+        if (Input.GetMouseButtonDown(1)) return true;
+        if (Input.touchCount > 0 && Input.GetTouch(0).phase == TouchPhase.Began)
+        {
+            Vector2 pos = Input.GetTouch(0).position;
+            if (pos.x < 450f && pos.y > Screen.height - 440f) return false;
+            return true;
+        }
+        return false;
+    }
+
+    private bool IsChargeHeld()
+    {
+        if (Input.GetMouseButton(1)) return true;
+        if (Input.touchCount > 0)
+        {
+            TouchPhase p = Input.GetTouch(0).phase;
+            return p == TouchPhase.Moved || p == TouchPhase.Stationary;
+        }
+        return false;
+    }
+
+    private bool IsChargeReleased()
+    {
+        if (Input.GetMouseButtonUp(1)) return true;
+        if (Input.touchCount > 0)
+        {
+            TouchPhase p = Input.GetTouch(0).phase;
+            return p == TouchPhase.Ended || p == TouchPhase.Canceled;
         }
         return false;
     }
@@ -224,6 +314,7 @@ public class GilliLauncher : MonoBehaviour
         currentLoft = baseLoft;
 
         activeCam = ResolveCamera();
+        protocolManager = Object.FindAnyObjectByType<DominoProtocolManager>();
 
         if (activeCam != null)
         {
@@ -239,7 +330,10 @@ public class GilliLauncher : MonoBehaviour
         if (pivotObj != null) playerPivot = pivotObj.transform;
 
         SetupAimLine();
-        StartFreshMatch(showStartPopup);
+
+        bool waitingForManager = HasActiveExternalManager() && protocolManager.showStartPopup;
+        bool openOwnPopup = useOwnStartPopup && showStartPopup && !waitingForManager;
+        StartFreshMatch(openOwnPopup, beginTurnImmediately: !waitingForManager && !openOwnPopup);
     }
 
     private Camera ResolveCamera()
@@ -288,9 +382,41 @@ public class GilliLauncher : MonoBehaviour
     {
         if (activeCam == null) activeCam = ResolveCamera();
 
+        if (IsWaitingOnExternalStartPopup())
+        {
+            matchStarted = false;
+            showPowerTipPopup = false;
+            return;
+        }
+
+        if (!matchStarted && !isPopupOpen && !isMatchOver)
+        {
+            matchStarted = true;
+            currentPlayer = 1;
+            currentChance = 1;
+            ResetGilliForNextShot();
+            TriggerRightClickPowerPopup();
+        }
+
         if (showMissedPopup && Time.unscaledTime - missedPopupStartTime >= missedPopupDuration)
         {
             showMissedPopup = false;
+        }
+
+        if (showRightClickPowerPopup && matchStarted && !isPopupOpen && !isMatchOver)
+        {
+            if (keepPowerPopupThroughoutMatch)
+            {
+                showPowerTipPopup = true;
+            }
+            else if (Time.unscaledTime - powerTipStartTime >= rightClickPowerPopupDuration)
+            {
+                showPowerTipPopup = false;
+            }
+        }
+        else if (!matchStarted || isPopupOpen || isMatchOver)
+        {
+            showPowerTipPopup = false;
         }
 
         if (isPopupOpen)
@@ -317,8 +443,7 @@ public class GilliLauncher : MonoBehaviour
         {
             if (isMatchOver)
             {
-                // Do NOT reopen the start choice popup after winning
-                StartFreshMatch(false);
+                TriggerRestartFromEndScreen();
             }
             else
             {
@@ -327,14 +452,14 @@ public class GilliLauncher : MonoBehaviour
             return;
         }
 
-        if (isMatchOver) return;
+        if (isMatchOver || !matchStarted) return;
 
         if (!isLaunched)
         {
             HandleShotStyleAndAngleInputs();
             UpdateAimDirectionFromView();
 
-            if (Input.GetMouseButtonDown(1))
+            if (IsChargePressedDown())
             {
                 isAiming = true;
                 currentPower = 0f;
@@ -342,12 +467,12 @@ public class GilliLauncher : MonoBehaviour
                 UpdateTrajectoryArcVisual();
             }
 
-            if (isAiming && Input.GetMouseButton(1))
+            if (isAiming && IsChargeHeld())
             {
                 float activeChargeSpeed = (currentStyle == ShotStyle.HighLob
                     ? chargeSpeed * highLobChargeSpeedScale
                     : chargeSpeed) * activeSpeedBoostModifier;
-                currentPower = Mathf.PingPong(currentPower + activeChargeSpeed * Time.deltaTime, 1f);
+                currentPower = Mathf.MoveTowards(currentPower, 1f, activeChargeSpeed * Time.deltaTime);
                 UpdateTrajectoryArcVisual();
             }
             else if (showPreviewArcWhileSteering && aimLine != null)
@@ -359,7 +484,7 @@ public class GilliLauncher : MonoBehaviour
                 aimLine.enabled = false;
             }
 
-            if (isAiming && Input.GetMouseButtonUp(1))
+            if (isAiming && IsChargeReleased())
             {
                 LaunchGilli();
             }
@@ -395,14 +520,19 @@ public class GilliLauncher : MonoBehaviour
         SanitizePlayerNames();
         GUIUtility.keyboardControl = 0;
         isPopupOpen = false;
+        matchStarted = true;
+        currentPlayer = 1;
+        currentChance = 1;
         isAiming = false;
         currentPower = 0f;
         if (aimLine != null) aimLine.enabled = false;
+        ResetGilliForNextShot();
+        TriggerRightClickPowerPopup();
     }
 
     private bool IsAppleOrTreeTargetCollider(Collider col)
     {
-        if (col == null) return false;
+        if (!enableDominoProtocol || col == null) return false;
         string lower = col.gameObject.name.ToLower();
         bool hasNameMatch = lower.Contains("apple") || lower.Contains("tree") ||
                             lower.Contains("target") || lower.Contains("fruit") ||
@@ -419,12 +549,24 @@ public class GilliLauncher : MonoBehaviour
         return hasNameMatch || hasTagMatch;
     }
 
+    private TreeAppleTarget[] GetCachedAppleTargets()
+    {
+        if (cachedAppleTargets == null || Time.unscaledTime >= nextAppleCacheRefreshTime)
+        {
+            cachedAppleTargets = Object.FindObjectsByType<TreeAppleTarget>();
+            nextAppleCacheRefreshTime = Time.unscaledTime + 1.5f;
+        }
+        return cachedAppleTargets;
+    }
+
     private void CheckNearbyAppleTargetsDuringFlight()
     {
         if (!enableDominoProtocol || !isLaunched || isSettled || hitAppleThisShot) return;
 
-        TreeAppleTarget[] apples = Object.FindObjectsByType<TreeAppleTarget>(FindObjectsSortMode.None);
-        float catchR = Mathf.Max(0.25f, appleCatchRadius);
+        TreeAppleTarget[] apples = GetCachedAppleTargets();
+        if (apples == null) return;
+
+        float catchR = Mathf.Max(0.15f, appleCatchRadius);
         float pullR = Mathf.Max(catchR, appleMagnetPullRadius);
 
         for (int i = 0; i < apples.Length; i++)
@@ -448,7 +590,7 @@ public class GilliLauncher : MonoBehaviour
                 RegisterAppleTargetHit(col != null ? col : apple.GetComponent<Collider>());
                 return;
             }
-            else if (pullR > catchR && dist <= pullR && dist > 0.01f && !rb.isKinematic)
+            else if (pullR > catchR && appleMagnetPullForce > 0.01f && dist <= pullR && dist > 0.01f && !rb.isKinematic)
             {
                 rb.AddForce(toTarget.normalized * appleMagnetPullForce * Time.deltaTime, ForceMode.Acceleration);
             }
@@ -495,18 +637,28 @@ public class GilliLauncher : MonoBehaviour
             extraChancesGrantQueuedThisShot++;
         }
 
-        pendingNextShotState = DominoOutcomeState.TreeBonusChance;
         nextShotForceModifier = treeExtraShotForceScale * activeSpeedBoostModifier;
         nextShotSpinModifier = treeExtraShotSpinBoost;
         nextShotLocksLowSkimmer = false;
 
-        dominoBannerText = $"APPLE {consecutiveApplesHit}/{requiredStreak}! +1 Turn & Speed ({targetLabel})";
+        dominoBannerText = $"APPLE {consecutiveApplesHit}/{requiredStreak}! Hit more on the RIGHT ({targetLabel})";
     }
 
     private void EvaluateDominoChain(float rawDandas, Collider hitCollider)
     {
-        if (!enableDominoProtocol || hasEvaluatedDominoForShot) return;
+        if (hasEvaluatedDominoForShot) return;
         hasEvaluatedDominoForShot = true;
+
+        if (!enableDominoProtocol)
+        {
+            activeShotMultiplier = 1f;
+            nextShotForceModifier = 1f;
+            nextShotSpinModifier = 1f;
+            nextShotLocksLowSkimmer = false;
+            lockedDandas = Mathf.Min(maxDandaPerShot, Mathf.Max(0f, rawDandas));
+            dominoBannerText = $"CASUAL DANDA: +{lockedDandas:F1} Dandas banked!";
+            return;
+        }
 
         if (hitAppleThisShot)
         {
@@ -532,31 +684,26 @@ public class GilliLauncher : MonoBehaviour
         if (hitHazardCollider || (currentStyle == ShotStyle.LowSkimmer && rawDandas <= effectiveHazardCap))
         {
             activeShotMultiplier = hazardDandaMultiplier;
-            pendingNextShotState = DominoOutcomeState.StreetHazard;
             nextShotForceModifier = hazardNextForcePenalty;
             nextShotSpinModifier = 1f;
             nextShotLocksLowSkimmer = true;
-            dominoBannerText = $"MISSED APPLE! -{appleMissPenaltyDandas:F0} Dandas + normal distance";
         }
         else if (hitBonusCollider || rawDandas >= effectiveStreakFloor || (currentStyle == ShotStyle.HighLob && rawDandas >= effectiveStreakFloor * 0.75f))
         {
             activeShotMultiplier = hotStreakDandaMultiplier;
-            pendingNextShotState = DominoOutcomeState.HotStreak;
             nextShotForceModifier = hotStreakNextForceBonus;
             nextShotSpinModifier = 1f;
             nextShotLocksLowSkimmer = false;
-            dominoBannerText = $"MISSED APPLE! -{appleMissPenaltyDandas:F0} Dandas + normal distance";
         }
         else
         {
             activeShotMultiplier = 1f;
-            pendingNextShotState = DominoOutcomeState.CleanStreet;
             nextShotForceModifier = 1f;
             nextShotSpinModifier = 1f;
             nextShotLocksLowSkimmer = false;
-            dominoBannerText = $"MISSED APPLE! -{appleMissPenaltyDandas:F0} Dandas + normal distance";
         }
 
+        dominoBannerText = $"MISSED! Hit apples on the RIGHT • -{appleMissPenaltyDandas:F0} Dandas";
         lockedDandas = Mathf.Min(maxDandaPerShot, Mathf.Max(0f, rawDandas * activeShotMultiplier));
     }
 
@@ -612,10 +759,10 @@ public class GilliLauncher : MonoBehaviour
             changedAngle = true;
         }
 
-        bool allowMouseAim = enableMouseAimAdjust &&
-            (!requireMouseButtonForMouseAim || Input.GetMouseButton(0) || Input.GetMouseButton(1));
+        bool allowLookAround = enableMouseAimAdjust &&
+            (!requireMouseButtonForMouseAim || Input.GetMouseButton(0));
 
-        if (allowMouseAim)
+        if (allowLookAround)
         {
             float mouseX = Input.GetAxis("Mouse X");
             float mouseY = Input.GetAxis("Mouse Y");
@@ -640,6 +787,14 @@ public class GilliLauncher : MonoBehaviour
                 );
                 changedAngle = true;
             }
+        }
+
+        if (Input.touchCount > 0 && Input.GetTouch(0).phase == TouchPhase.Moved)
+        {
+            Vector2 delta = Input.GetTouch(0).deltaPosition;
+            aimYawOffset = Mathf.Clamp(aimYawOffset + delta.x * 0.12f, -maxAimYawOffset, maxAimYawOffset);
+            currentLoft = Mathf.Clamp(currentLoft + delta.y * 0.0025f, minLoftAngle, maxLoftAngle);
+            changedAngle = true;
         }
 
         if (changedAngle && (isAiming || showPreviewArcWhileSteering))
@@ -681,7 +836,9 @@ public class GilliLauncher : MonoBehaviour
 
     void LateUpdate()
     {
-        if (!isLaunched && !isMatchOver && followCameraWhenReady && activeCam != null)
+        if (!matchStarted || isPopupOpen || isMatchOver) return;
+
+        if (!isLaunched && followCameraWhenReady && activeCam != null)
         {
             Quaternion camYawRot = GetCameraYawRotation();
             Vector3 desiredPos = activeCam.transform.position + (camYawRot * readyOffsetFromCamera);
@@ -873,6 +1030,11 @@ public class GilliLauncher : MonoBehaviour
         baseShotDandas = Mathf.Min(maxDandaPerShot, GetCurrentShotDandas());
         if (!isLaunched) return 0f;
 
+        if (!enableDominoProtocol)
+        {
+            return baseShotDandas;
+        }
+
         if (hitAppleThisShot)
         {
             return baseShotDandas + appleHitBonusDandas;
@@ -889,7 +1051,7 @@ public class GilliLauncher : MonoBehaviour
         float baseDandas;
         float delta = ComputeCurrentShotDandaDelta(out baseDandas);
 
-        if (!hitAppleThisShot)
+        if (enableDominoProtocol && !hitAppleThisShot)
         {
             TriggerMissedPopup(baseDandas);
         }
@@ -904,8 +1066,9 @@ public class GilliLauncher : MonoBehaviour
         }
     }
 
-    private void StartFreshMatch(bool openPopup)
+    private void StartFreshMatch(bool openPopup, bool beginTurnImmediately)
     {
+        matchStarted = beginTurnImmediately;
         currentPlayer = 1;
         currentChance = 1;
         p1CompletedTurnCycle = false;
@@ -916,18 +1079,23 @@ public class GilliLauncher : MonoBehaviour
         instantWinPlayer = 0;
         activeSpeedBoostModifier = 1f;
         showMissedPopup = false;
+        showPowerTipPopup = false;
         currentShotBanked = false;
         isMatchOver = false;
         winnerPopupOpenTime = -1f;
         isPopupOpen = openPopup;
         p1TotalDandas = 0f;
         p2TotalDandas = 0f;
-        pendingNextShotState = DominoOutcomeState.None;
         nextShotForceModifier = 1f;
         nextShotSpinModifier = 1f;
         nextShotLocksLowSkimmer = false;
-        dominoBannerText = $"DOMINO READY: Risk apples for +1 chance & speed • {Mathf.Max(3, applesInRowForInstantWin)} in a row = WIN";
+        dominoBannerText = $"APPLE MODE: Hit apples on the RIGHT side • {Mathf.Max(3, applesInRowForInstantWin)} in a row = WIN";
         ResetGilliForNextShot();
+
+        if (matchStarted && !isPopupOpen)
+        {
+            TriggerRightClickPowerPopup();
+        }
     }
 
     private void AdvanceChanceOrTurn()
@@ -1013,10 +1181,13 @@ public class GilliLauncher : MonoBehaviour
 
         if (aimLine != null) aimLine.enabled = false;
 
-        rb.linearDamping = airLinearDamping;
-        rb.linearVelocity = Vector3.zero;
-        rb.angularVelocity = Vector3.zero;
-        rb.isKinematic = true;
+        if (rb != null)
+        {
+            rb.linearDamping = airLinearDamping;
+            rb.linearVelocity = Vector3.zero;
+            rb.angularVelocity = Vector3.zero;
+            rb.isKinematic = true;
+        }
 
         if (followCameraWhenReady && activeCam != null)
         {
@@ -1077,16 +1248,41 @@ public class GilliLauncher : MonoBehaviour
         return Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
     }
 
+    private GUIStyle GetStyledLabel(int fontSize, TextAnchor alignment, bool wrap = false)
+    {
+        GUIStyle style;
+        if (alignment == TextAnchor.MiddleCenter)
+        {
+            if (cachedCenterLabelStyle == null) cachedCenterLabelStyle = new GUIStyle(GUI.skin.label);
+            style = cachedCenterLabelStyle;
+        }
+        else if (alignment == TextAnchor.MiddleRight)
+        {
+            if (cachedRightLabelStyle == null) cachedRightLabelStyle = new GUIStyle(GUI.skin.label);
+            style = cachedRightLabelStyle;
+        }
+        else
+        {
+            if (cachedLeftLabelStyle == null) cachedLeftLabelStyle = new GUIStyle(GUI.skin.label);
+            style = cachedLeftLabelStyle;
+        }
+
+        if (cachedHudFont != null) style.font = cachedHudFont;
+        style.fontSize = fontSize;
+        style.fontStyle = FontStyle.Bold;
+        style.alignment = alignment;
+        style.wordWrap = wrap;
+        return style;
+    }
+
     private void EnsureVintageHudResources()
     {
-        // Sunlit Terracotta & Sage Courtyard Palette
         if (hudOuterFrameTex == null) hudOuterFrameTex = MakeFlatTexture(new Color(0.54f, 0.72f, 0.50f, 0.96f));
         if (hudInnerBorderTex == null) hudInnerBorderTex = MakeFlatTexture(new Color(0.86f, 0.67f, 0.34f, 0.90f));
         if (hudCardBgTex == null) hudCardBgTex = MakeFlatTexture(new Color(0.18f, 0.10f, 0.07f, 0.94f));
         if (hudFillTex == null) hudFillTex = MakeFlatTexture(Color.white);
         if (hudDimTex == null) hudDimTex = MakeFlatTexture(new Color(0.06f, 0.03f, 0.02f, 0.56f));
         if (hudSelectedCardTex == null) hudSelectedCardTex = MakeFlatTexture(new Color(0.24f, 0.22f, 0.13f, 0.98f));
-        if (hudInputBgTex == null) hudInputBgTex = MakeFlatTexture(new Color(0.11f, 0.06f, 0.04f, 0.98f));
 
         if (cachedHudFont == null || customVintageFont != null)
         {
@@ -1107,20 +1303,53 @@ public class GilliLauncher : MonoBehaviour
         style.normal.textColor = prevColor;
     }
 
-    private void DrawMissedShotPopup(float scale)
+    private void DrawRightClickPowerPopup(float scale)
     {
+        if (!showRightClickPowerPopup || !matchStarted || isPopupOpen || isMatchOver) return;
+
         float logicalW = Screen.width / scale;
         float logicalH = Screen.height / scale;
 
-        float age = Mathf.Max(0f, Time.unscaledTime - missedPopupStartTime);
-        float popT = Mathf.Clamp01(age / 0.18f);
-        float shakeX = Mathf.Sin(age * 45f) * Mathf.Max(0f, 1f - age * 2.2f) * 6f;
-        float popScale = Mathf.Lerp(0.84f, 1.0f, 1f - Mathf.Pow(1f - popT, 3f));
+        float w = Mathf.Min(540f, logicalW - 32f);
+        float h = 84f;
+        float x = (logicalW - w) * 0.5f;
+        float y = logicalH - h - 22f;
 
-        float w = 500f * popScale;
-        float h = 104f * popScale;
-        float x = (logicalW - w) * 0.5f + shakeX;
-        float y = logicalH * 0.20f;
+        Color tipAccent = new Color(0.96f, 0.78f, 0.36f);
+
+        GUI.color = tipAccent;
+        GUI.DrawTexture(new Rect(x - 3f, y - 3f, w + 6f, h + 6f), hudFillTex);
+        GUI.color = Color.white;
+
+        GUI.DrawTexture(new Rect(x - 1.5f, y - 1.5f, w + 3f, h + 3f), hudInnerBorderTex);
+        GUI.DrawTexture(new Rect(x, y, w, h), hudCardBgTex);
+
+        DrawShadowedLabel(
+            new Rect(x + 14f, y + 10f, w - 28f, 30f),
+            "LONG PRESS RIGHT CLICK FOR MORE POWER",
+            GetStyledLabel(18, TextAnchor.MiddleCenter, wrap: true),
+            tipAccent
+        );
+
+        DrawShadowedLabel(
+            new Rect(x + 14f, y + 42f, w - 28f, 28f),
+            "Apple Mode: Hit apples on the RIGHT • Hold Left-Click to look around",
+            GetStyledLabel(13, TextAnchor.MiddleCenter, wrap: true),
+            new Color(0.66f, 0.90f, 0.70f)
+        );
+    }
+
+    private void DrawMissedShotPopup(float scale)
+    {
+        if (!enableDominoProtocol) return;
+
+        float logicalW = Screen.width / scale;
+        float logicalH = Screen.height / scale;
+
+        float w = 500f;
+        float h = 104f;
+        float x = (logicalW - w) * 0.5f;
+        float y = logicalH * 0.22f;
 
         Color missAccent = new Color(0.96f, 0.45f, 0.28f);
 
@@ -1131,29 +1360,17 @@ public class GilliLauncher : MonoBehaviour
         GUI.DrawTexture(new Rect(x - 1.5f, y - 1.5f, w + 3f, h + 3f), hudInnerBorderTex);
         GUI.DrawTexture(new Rect(x, y, w, h), hudCardBgTex);
 
-        GUIStyle missTitle = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) missTitle.font = cachedHudFont;
-        missTitle.fontSize = Mathf.RoundToInt(29 * popScale);
-        missTitle.fontStyle = FontStyle.Bold;
-        missTitle.alignment = TextAnchor.MiddleCenter;
-
         DrawShadowedLabel(
-            new Rect(x + 12f, y + 10f * popScale, w - 24f, 38f * popScale),
+            new Rect(x + 12f, y + 10f, w - 24f, 38f),
             "MISSED!",
-            missTitle,
+            GetStyledLabel(29, TextAnchor.MiddleCenter),
             missAccent
         );
 
-        GUIStyle missSub = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) missSub.font = cachedHudFont;
-        missSub.fontSize = Mathf.RoundToInt(15 * popScale);
-        missSub.fontStyle = FontStyle.Bold;
-        missSub.alignment = TextAnchor.MiddleCenter;
-
         DrawShadowedLabel(
-            new Rect(x + 12f, y + 52f * popScale, w - 24f, 32f * popScale),
+            new Rect(x + 12f, y + 52f, w - 24f, 32f),
             missedPopupDetail,
-            missSub,
+            GetStyledLabel(15, TextAnchor.MiddleCenter, wrap: true),
             new Color(0.99f, 0.93f, 0.78f)
         );
     }
@@ -1165,8 +1382,8 @@ public class GilliLauncher : MonoBehaviour
 
         GUI.DrawTexture(new Rect(0f, 0f, logicalW, logicalH), hudDimTex);
 
-        float pw = 740f;
-        float ph = 445f;
+        float pw = Mathf.Min(740f, logicalW - 40f);
+        float ph = Mathf.Min(445f, logicalH - 40f);
         float px = (logicalW - pw) * 0.5f;
         float py = (logicalH - ph) * 0.5f;
 
@@ -1179,31 +1396,19 @@ public class GilliLauncher : MonoBehaviour
         GUI.DrawTexture(new Rect(px + 16f, py + ph - 14f, pw - 32f, 2f), hudFillTex);
         GUI.color = Color.white;
 
-        GUIStyle headerStyle = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) headerStyle.font = cachedHudFont;
-        headerStyle.fontSize = 25;
-        headerStyle.fontStyle = FontStyle.Bold;
-        headerStyle.alignment = TextAnchor.MiddleCenter;
-
         DrawShadowedLabel(
             new Rect(px + 20f, py + 20f, pw - 40f, 34f),
             "COURTYARD GILLI-DANDA",
-            headerStyle,
+            GetStyledLabel(25, TextAnchor.MiddleCenter),
             new Color(0.99f, 0.92f, 0.74f)
         );
-
-        GUIStyle hookStyle = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) hookStyle.font = cachedHudFont;
-        hookStyle.fontSize = 15;
-        hookStyle.fontStyle = FontStyle.Bold;
-        hookStyle.alignment = TextAnchor.MiddleCenter;
 
         int maxTurns = Mathf.Max(1, chancesPerTurn);
         int reqApples = Mathf.Max(3, applesInRowForInstantWin);
         DrawShadowedLabel(
             new Rect(px + 24f, py + 58f, pw - 48f, 48f),
-            $"Race to {targetWinDandas:F0} Dandas ({maxTurns} turns each). Hit {reqApples} apples in a row to WIN!\nMiss an apple = -{appleMissPenaltyDandas:F0} Dandas + normal Danda distance.",
-            hookStyle,
+            $"Race to {targetWinDandas:F0} Dandas ({maxTurns} turns each). Hit {reqApples} apples on the RIGHT in a row to WIN!\nMiss an apple = -{appleMissPenaltyDandas:F0} Dandas + normal Danda distance.",
+            GetStyledLabel(15, TextAnchor.MiddleCenter, wrap: true),
             new Color(0.92f, 0.85f, 0.68f)
         );
 
@@ -1230,7 +1435,7 @@ public class GilliLauncher : MonoBehaviour
                 style = ShotStyle.HighLob,
                 keyBadge = "[3]",
                 title = "High Lob",
-                tagline = "Aim toward apples\nfor +1 chance & speed",
+                tagline = "Hit apples on the RIGHT\nfor +1 chance & speed",
                 accent = new Color(0.54f, 0.84f, 0.62f)
             }
         };
@@ -1263,47 +1468,29 @@ public class GilliLauncher : MonoBehaviour
                 SetShotStyle(m.style);
             }
 
-            GUIStyle cardTitle = new GUIStyle(GUI.skin.label);
-            if (cachedHudFont != null) cardTitle.font = cachedHudFont;
-            cardTitle.fontSize = 18;
-            cardTitle.fontStyle = FontStyle.Bold;
-            cardTitle.alignment = TextAnchor.MiddleCenter;
-
             DrawShadowedLabel(
                 new Rect(cx + 8f, cardY + 14f, cardW - 16f, 28f),
                 $"{m.keyBadge} {m.title}",
-                cardTitle,
+                GetStyledLabel(18, TextAnchor.MiddleCenter),
                 m.accent
             );
-
-            GUIStyle cardDesc = new GUIStyle(GUI.skin.label);
-            if (cachedHudFont != null) cardDesc.font = cachedHudFont;
-            cardDesc.fontSize = 15;
-            cardDesc.fontStyle = FontStyle.Bold;
-            cardDesc.alignment = TextAnchor.MiddleCenter;
 
             DrawShadowedLabel(
                 new Rect(cx + 8f, cardY + 50f, cardW - 16f, 60f),
                 m.tagline,
-                cardDesc,
+                GetStyledLabel(15, TextAnchor.MiddleCenter, wrap: true),
                 new Color(0.96f, 0.90f, 0.76f)
             );
-
-            GUIStyle selBadge = new GUIStyle(GUI.skin.label);
-            if (cachedHudFont != null) selBadge.font = cachedHudFont;
-            selBadge.fontSize = 13;
-            selBadge.fontStyle = FontStyle.Bold;
-            selBadge.alignment = TextAnchor.MiddleCenter;
 
             DrawShadowedLabel(
                 new Rect(cx + 8f, cardY + cardH - 28f, cardW - 16f, 24f),
                 selected ? "★ CHOSEN ★" : "Click or Press Key",
-                selBadge,
+                GetStyledLabel(13, TextAnchor.MiddleCenter),
                 selected ? new Color(0.62f, 0.92f, 0.68f) : new Color(0.76f, 0.69f, 0.56f)
             );
         }
 
-        float btnW = 340f;
+        float btnW = Mathf.Min(340f, pw - 48f);
         float btnH = 50f;
         float btnX = px + (pw - btnW) * 0.5f;
         float btnY = py + ph - 74f;
@@ -1320,16 +1507,10 @@ public class GilliLauncher : MonoBehaviour
             CloseStartPopup();
         }
 
-        GUIStyle btnStyle = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) btnStyle.font = cachedHudFont;
-        btnStyle.fontSize = 19;
-        btnStyle.fontStyle = FontStyle.Bold;
-        btnStyle.alignment = TextAnchor.MiddleCenter;
-
         DrawShadowedLabel(
             btnRect,
             "START MATCH  [ENTER / SPACE]",
-            btnStyle,
+            GetStyledLabel(19, TextAnchor.MiddleCenter),
             new Color(0.98f, 0.95f, 0.84f)
         );
     }
@@ -1339,21 +1520,12 @@ public class GilliLauncher : MonoBehaviour
         float logicalW = Screen.width / scale;
         float logicalH = Screen.height / scale;
 
-        float elapsed = winnerPopupOpenTime >= 0f ? Mathf.Max(0f, Time.unscaledTime - winnerPopupOpenTime) : 1f;
-        float popProgress = Mathf.Clamp01(elapsed / 0.28f);
-        float easedPop = 1f - Mathf.Pow(1f - popProgress, 3f);
-        float popScale = Mathf.Lerp(0.84f, 1.0f, easedPop);
-        float bobOffset = Mathf.Sin(elapsed * 4.5f) * 4f;
-        float shimmerPulse = 0.70f + 0.30f * Mathf.Sin(elapsed * 6f);
-
         GUI.DrawTexture(new Rect(0f, 0f, logicalW, logicalH), hudDimTex);
 
-        float baseW = 660f;
-        float baseH = 365f;
-        float pw = baseW * popScale;
-        float ph = baseH * popScale;
+        float pw = Mathf.Min(660f, logicalW - 40f);
+        float ph = Mathf.Min(365f, logicalH - 40f);
         float px = (logicalW - pw) * 0.5f;
-        float py = (logicalH - ph) * 0.5f + bobOffset * 0.4f;
+        float py = (logicalH - ph) * 0.5f;
 
         string p1Label = GetPlayerName(1);
         string p2Label = GetPlayerName(2);
@@ -1369,7 +1541,7 @@ public class GilliLauncher : MonoBehaviour
             string winName = GetPlayerName(instantWinPlayer);
             float winDandas = instantWinPlayer == 1 ? p1Accumulated : p2Accumulated;
             crownBadge = "✦  3-APPLE COURTYARD STREAK  ✦";
-            bannerTitle = $"{winName.ToUpper()} WINS!";
+            bannerTitle = $"WINNER! — {winName.ToUpper()}";
             subReason = $"{reqApples} apples in a row ({winDandas:F1} Dandas)";
             accentColor = new Color(0.54f, 0.88f, 0.64f);
         }
@@ -1386,70 +1558,52 @@ public class GilliLauncher : MonoBehaviour
             string winName = GetPlayerName(winnerIdx);
             float winDandas = Mathf.Max(p1Accumulated, p2Accumulated);
             crownBadge = "✦  COURTYARD CHAMPION  ✦";
-            bannerTitle = $"{winName.ToUpper()} WINS!";
+            bannerTitle = $"WINNER! — {winName.ToUpper()}";
             subReason = $"Reached {winDandas:F1} Dandas (Goal: {targetWinDandas:F0})";
             accentColor = new Color(0.54f, 0.88f, 0.64f);
         }
 
-        GUI.color = new Color(accentColor.r, accentColor.g, accentColor.b, 0.85f * shimmerPulse);
-        GUI.DrawTexture(new Rect(px - 5f * popScale, py - 5f * popScale, pw + 10f * popScale, ph + 10f * popScale), hudFillTex);
+        GUI.color = accentColor;
+        GUI.DrawTexture(new Rect(px - 5f, py - 5f, pw + 10f, ph + 10f), hudFillTex);
         GUI.color = Color.white;
 
-        GUI.DrawTexture(new Rect(px - 2f * popScale, py - 2f * popScale, pw + 4f * popScale, ph + 4f * popScale), hudInnerBorderTex);
+        GUI.DrawTexture(new Rect(px - 2f, py - 2f, pw + 4f, ph + 4f), hudInnerBorderTex);
         GUI.DrawTexture(new Rect(px, py, pw, ph), hudCardBgTex);
 
         GUI.color = accentColor;
-        GUI.DrawTexture(new Rect(px + 18f * popScale, py + 12f * popScale, pw - 36f * popScale, 3f * popScale), hudFillTex);
+        GUI.DrawTexture(new Rect(px + 18f, py + 12f, pw - 36f, 3f), hudFillTex);
         GUI.color = Color.white;
 
-        GUIStyle badgeStyle = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) badgeStyle.font = cachedHudFont;
-        badgeStyle.fontSize = Mathf.RoundToInt(15 * popScale);
-        badgeStyle.fontStyle = FontStyle.Bold;
-        badgeStyle.alignment = TextAnchor.MiddleCenter;
-
         DrawShadowedLabel(
-            new Rect(px + 20f * popScale, py + (22f + bobOffset * 0.4f) * popScale, pw - 40f * popScale, 24f * popScale),
+            new Rect(px + 20f, py + 22f, pw - 40f, 24f),
             crownBadge,
-            badgeStyle,
+            GetStyledLabel(15, TextAnchor.MiddleCenter),
             new Color(0.96f, 0.82f, 0.42f)
         );
 
-        GUIStyle winStyle = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) winStyle.font = cachedHudFont;
-        winStyle.fontSize = Mathf.RoundToInt(34 * popScale);
-        winStyle.fontStyle = FontStyle.Bold;
-        winStyle.alignment = TextAnchor.MiddleCenter;
-
         DrawShadowedLabel(
-            new Rect(px + 20f * popScale, py + 50f * popScale, pw - 40f * popScale, 44f * popScale),
+            new Rect(px + 20f, py + 50f, pw - 40f, 44f),
             bannerTitle,
-            winStyle,
+            GetStyledLabel(32, TextAnchor.MiddleCenter),
             accentColor
         );
 
-        GUIStyle reasonStyle = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) reasonStyle.font = cachedHudFont;
-        reasonStyle.fontSize = Mathf.RoundToInt(16 * popScale);
-        reasonStyle.fontStyle = FontStyle.Bold;
-        reasonStyle.alignment = TextAnchor.MiddleCenter;
-
         DrawShadowedLabel(
-            new Rect(px + 24f * popScale, py + 98f * popScale, pw - 48f * popScale, 28f * popScale),
+            new Rect(px + 24f, py + 98f, pw - 48f, 28f),
             subReason,
-            reasonStyle,
+            GetStyledLabel(16, TextAnchor.MiddleCenter, wrap: true),
             new Color(0.98f, 0.92f, 0.78f)
         );
 
-        float scoreCardY = py + 142f * popScale;
-        float cardW = (pw - 76f * popScale) * 0.5f;
-        float cardH = 84f * popScale;
+        float scoreCardY = py + 142f;
+        float cardW = (pw - 76f) * 0.5f;
+        float cardH = 84f;
 
         bool p1Won = (instantWinPlayer == 1) || (instantWinPlayer == 0 && p1Accumulated > p2Accumulated + 0.005f);
-        bool p2Won = (instantWinPlayer == 2) || (instantWinPlayer == 0 && p2Accumulated > p1Accumulated + 0.005f);
+        bool p2Won = (instantWinPlayer == 2) || (instantWinPlayer == 0 && p2Accumulated > p2Accumulated + 0.005f);
 
-        Rect leftCard = new Rect(px + 28f * popScale, scoreCardY, cardW, cardH);
-        Rect rightCard = new Rect(px + 48f * popScale + cardW, scoreCardY, cardW, cardH);
+        Rect leftCard = new Rect(px + 28f, scoreCardY, cardW, cardH);
+        Rect rightCard = new Rect(px + 48f + cardW, scoreCardY, cardW, cardH);
 
         GUI.color = p1Won ? accentColor : new Color(0.62f, 0.82f, 0.56f, 0.45f);
         GUI.DrawTexture(new Rect(leftCard.x - 2f, leftCard.y - 2f, leftCard.width + 4f, leftCard.height + 4f), hudFillTex);
@@ -1460,42 +1614,17 @@ public class GilliLauncher : MonoBehaviour
         GUI.DrawTexture(leftCard, p1Won ? hudSelectedCardTex : hudCardBgTex);
         GUI.DrawTexture(rightCard, p2Won ? hudSelectedCardTex : hudCardBgTex);
 
-        GUIStyle pCardStyle = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) pCardStyle.font = cachedHudFont;
-        pCardStyle.fontSize = Mathf.RoundToInt(18 * popScale);
-        pCardStyle.fontStyle = FontStyle.Bold;
-        pCardStyle.alignment = TextAnchor.MiddleCenter;
+        GUIStyle pCardStyle = GetStyledLabel(18, TextAnchor.MiddleCenter);
+        DrawShadowedLabel(new Rect(leftCard.x + 8f, leftCard.y + 8f, leftCard.width - 16f, 26f), p1Won ? $"★ {p1Label}" : p1Label, pCardStyle, new Color(0.96f, 0.78f, 0.36f));
+        DrawShadowedLabel(new Rect(leftCard.x + 8f, leftCard.y + 40f, leftCard.width - 16f, 32f), $"{p1Accumulated:F1} Dandas", pCardStyle, Color.white);
 
-        DrawShadowedLabel(
-            new Rect(leftCard.x + 8f, leftCard.y + 8f * popScale, leftCard.width - 16f, 26f * popScale),
-            p1Won ? $"★ {p1Label}" : p1Label,
-            pCardStyle,
-            new Color(0.96f, 0.78f, 0.36f)
-        );
-        DrawShadowedLabel(
-            new Rect(leftCard.x + 8f, leftCard.y + 40f * popScale, leftCard.width - 16f, 32f * popScale),
-            $"{p1Accumulated:F1} Dandas",
-            pCardStyle,
-            Color.white
-        );
+        DrawShadowedLabel(new Rect(rightCard.x + 8f, rightCard.y + 8f, rightCard.width - 16f, 26f), p2Won ? $"★ {p2Label}" : p2Label, pCardStyle, new Color(0.54f, 0.84f, 0.62f));
+        DrawShadowedLabel(new Rect(rightCard.x + 8f, rightCard.y + 40f, rightCard.width - 16f, 32f), $"{p2Accumulated:F1} Dandas", pCardStyle, Color.white);
 
-        DrawShadowedLabel(
-            new Rect(rightCard.x + 8f, rightCard.y + 8f * popScale, rightCard.width - 16f, 26f * popScale),
-            p2Won ? $"★ {p2Label}" : p2Label,
-            pCardStyle,
-            new Color(0.54f, 0.84f, 0.62f)
-        );
-        DrawShadowedLabel(
-            new Rect(rightCard.x + 8f, rightCard.y + 40f * popScale, rightCard.width - 16f, 32f * popScale),
-            $"{p2Accumulated:F1} Dandas",
-            pCardStyle,
-            Color.white
-        );
-
-        float btnW = 320f * popScale;
-        float btnH = 48f * popScale;
+        float btnW = Mathf.Min(320f, pw - 48f);
+        float btnH = 48f;
         float btnX = px + (pw - btnW) * 0.5f;
-        float btnY = py + ph - 72f * popScale;
+        float btnY = py + ph - 72f;
         Rect btnRect = new Rect(btnX, btnY, btnW, btnH);
 
         GUI.color = new Color(0.54f, 0.84f, 0.62f, 0.95f);
@@ -1506,20 +1635,13 @@ public class GilliLauncher : MonoBehaviour
 
         if (GUI.Button(btnRect, GUIContent.none, GUIStyle.none))
         {
-            // Start fresh match immediately without reopening the start choice pop-up
-            StartFreshMatch(false);
+            TriggerRestartFromEndScreen();
         }
-
-        GUIStyle btnStyle = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) btnStyle.font = cachedHudFont;
-        btnStyle.fontSize = Mathf.RoundToInt(19 * popScale);
-        btnStyle.fontStyle = FontStyle.Bold;
-        btnStyle.alignment = TextAnchor.MiddleCenter;
 
         DrawShadowedLabel(
             btnRect,
             "PLAY AGAIN  [R]",
-            btnStyle,
+            GetStyledLabel(19, TextAnchor.MiddleCenter),
             new Color(0.98f, 0.95f, 0.84f)
         );
     }
@@ -1532,11 +1654,10 @@ public class GilliLauncher : MonoBehaviour
         Matrix4x4 prevMatrix = GUI.matrix;
         GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
 
-        // Compact Vertical Top-Left HUD Card (leaves center & right open to aim and hit)
         float x = 18f;
         float y = 18f;
-        float w = 310f;
-        float h = 334f;
+        float w = 430f;
+        float h = 388f;
 
         GUI.DrawTexture(new Rect(x - 3f, y - 3f, w + 6f, h + 6f), hudOuterFrameTex);
         GUI.DrawTexture(new Rect(x - 1.5f, y - 1.5f, w + 3f, h + 3f), hudInnerBorderTex);
@@ -1564,47 +1685,47 @@ public class GilliLauncher : MonoBehaviour
         string p2Label = GetPlayerName(2);
         string activePlayerLabel = GetPlayerName(currentPlayer);
 
-        GUIStyle vHeader = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) vHeader.font = cachedHudFont;
-        vHeader.fontSize = 18;
-        vHeader.fontStyle = FontStyle.Bold;
-
-        string statusLine = !isLaunched
-            ? (isAiming ? "AIMING" : "READY")
-            : (isSettled ? "LOCKED" : "IN FLIGHT");
+        string statusLine = !matchStarted
+            ? "SELECTING"
+            : (!isLaunched
+                ? (isAiming ? "AIMING" : "READY")
+                : (isSettled ? "LOCKED" : "IN FLIGHT"));
         string bonusTag = extraChancesGrantQueuedThisShot > 0 ? " +1 TURN" : "";
 
+        float innerX = x + 18f;
+        float innerW = w - 36f;
+
+        GUIStyle left17 = GetStyledLabel(17, TextAnchor.MiddleLeft, wrap: false);
+        GUIStyle left14 = GetStyledLabel(14, TextAnchor.MiddleLeft, wrap: false);
+        GUIStyle left12Wrap = GetStyledLabel(12, TextAnchor.MiddleLeft, wrap: true);
+        GUIStyle left13 = GetStyledLabel(13, TextAnchor.MiddleLeft, wrap: false);
+
         DrawShadowedLabel(
-            new Rect(x + 16f, y + 12f, w - 28f, 26f),
+            new Rect(innerX, y + 10f, innerW, 24f),
             $"{activePlayerLabel} • T{currentChance}/{maxTurns}{bonusTag} ({statusLine})",
-            vHeader,
+            left17,
             new Color(0.99f, 0.92f, 0.74f)
         );
 
-        GUIStyle vRow = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) vRow.font = cachedHudFont;
-        vRow.fontSize = 15;
-        vRow.fontStyle = FontStyle.Bold;
-
         string sign = shotDandaDelta >= 0f ? "+" : "";
         DrawShadowedLabel(
-            new Rect(x + 16f, y + 40f, w - 28f, 24f),
-            $"Shot: {sign}{shotDandaDelta:F1} Dandas   •   Apples: {consecutiveApplesHit}/{reqApples}",
-            vRow,
+            new Rect(innerX, y + 35f, innerW, 22f),
+            $"Shot: {sign}{shotDandaDelta:F1} Dandas  •  Apples: {consecutiveApplesHit}/{reqApples}",
+            left14,
             new Color(0.98f, 0.84f, 0.44f)
         );
 
         DrawShadowedLabel(
-            new Rect(x + 16f, y + 64f, w - 28f, 24f),
+            new Rect(innerX, y + 57f, innerW, 22f),
             $"{p1Label}: {p1Accumulated:F1}   |   {p2Label}: {p2Accumulated:F1}",
-            vRow,
+            left14,
             new Color(0.66f, 0.90f, 0.70f)
         );
 
         DrawShadowedLabel(
-            new Rect(x + 16f, y + 88f, w - 28f, 24f),
+            new Rect(innerX, y + 79f, innerW, 22f),
             $"Goal: {targetWinDandas:F0} Dandas",
-            vRow,
+            left14,
             new Color(0.88f, 0.80f, 0.64f)
         );
 
@@ -1613,16 +1734,15 @@ public class GilliLauncher : MonoBehaviour
             : (currentStyle == ShotStyle.HighLob ? "High Lob" : "Standard Drive");
 
         DrawShadowedLabel(
-            new Rect(x + 16f, y + 116f, w - 28f, 24f),
+            new Rect(innerX, y + 104f, innerW, 22f),
             $"{styleName}  •  Loft {(currentLoft * 100f):F0}%",
-            vRow,
+            left14,
             styleAccent
         );
 
-        // Power Meter Row
-        float barX = x + 16f;
-        float barY = y + 144f;
-        float barW = w - 84f;
+        float barX = innerX;
+        float barY = y + 130f;
+        float barW = innerW - 64f;
         float barH = 18f;
 
         GUI.color = new Color(0.62f, 0.82f, 0.56f, 0.85f);
@@ -1640,45 +1760,35 @@ public class GilliLauncher : MonoBehaviour
         GUI.DrawTexture(new Rect(barX, barY, barW * Mathf.Clamp01(currentPower), barH), hudFillTex);
         GUI.color = Color.white;
 
-        GUIStyle pctStyle = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) pctStyle.font = cachedHudFont;
-        pctStyle.fontSize = 15;
-        pctStyle.fontStyle = FontStyle.Bold;
-        pctStyle.alignment = TextAnchor.MiddleRight;
-
         DrawShadowedLabel(
             new Rect(barX + barW + 6f, barY - 2f, 58f, 22f),
             $"{(currentPower * 100f):F0}%",
-            pctStyle,
+            GetStyledLabel(15, TextAnchor.MiddleRight),
             new Color(0.99f, 0.92f, 0.74f)
         );
 
-        GUIStyle vTip = new GUIStyle(GUI.skin.label);
-        if (cachedHudFont != null) vTip.font = cachedHudFont;
-        vTip.fontSize = 13;
-        vTip.fontStyle = FontStyle.Bold;
-
         DrawShadowedLabel(
-            new Rect(x + 16f, y + 170f, w - 28f, 38f),
+            new Rect(innerX, y + 154f, innerW, 42f),
             dominoBannerText,
-            vTip,
+            left12Wrap,
             new Color(0.95f, 0.85f, 0.58f)
         );
 
         GUI.color = new Color(0.62f, 0.82f, 0.56f, 0.45f);
-        GUI.DrawTexture(new Rect(x + 16f, y + 214f, w - 32f, 1.5f), hudFillTex);
+        GUI.DrawTexture(new Rect(innerX, y + 202f, innerW, 1.5f), hudFillTex);
         GUI.color = Color.white;
 
         string rPrompt = isMatchOver
-            ? "[R] New Match"
+            ? "[R] New Match / Reset"
             : (extraChancesGrantQueuedThisShot > 0
-                ? "[R] Extra Turn"
-                : (currentChance < maxTurns ? $"[R] Turn {currentChance + 1}/{maxTurns}" : "[R] Switch Player"));
+                ? "[R] Reset / Extra Turn"
+                : (currentChance < maxTurns ? $"[R] Reset / Turn {currentChance + 1}/{maxTurns}" : "[R] Reset / Switch Player"));
 
-        DrawShadowedLabel(new Rect(x + 16f, y + 222f, w - 28f, 22f), "L-Drag: Look  •  Hold R-Click: Power", vTip, new Color(0.92f, 0.85f, 0.70f));
-        DrawShadowedLabel(new Rect(x + 16f, y + 244f, w - 28f, 22f), "1/2/3 or Scroll: Shot Style", vTip, new Color(0.92f, 0.85f, 0.70f));
-        DrawShadowedLabel(new Rect(x + 16f, y + 266f, w - 28f, 22f), "W/S or Up/Down: Loft Angle", vTip, new Color(0.92f, 0.85f, 0.70f));
-        DrawShadowedLabel(new Rect(x + 16f, y + 288f, w - 28f, 22f), rPrompt, vTip, new Color(0.66f, 0.90f, 0.70f));
+        DrawShadowedLabel(new Rect(innerX, y + 210f, innerW, 22f), "Hold Left-Click: Look Around", left13, new Color(0.92f, 0.85f, 0.70f));
+        DrawShadowedLabel(new Rect(innerX, y + 232f, innerW, 22f), "Hold Right-Click: Charge & Shoot", left13, new Color(0.92f, 0.85f, 0.70f));
+        DrawShadowedLabel(new Rect(innerX, y + 254f, innerW, 22f), "1/2/3 or Scroll: Shot Style • W/S: Loft", left13, new Color(0.92f, 0.85f, 0.70f));
+        DrawShadowedLabel(new Rect(innerX, y + 276f, innerW, 22f), "Touch Drag: Aim • Tap/Hold: Charge", left13, new Color(0.92f, 0.85f, 0.70f));
+        DrawShadowedLabel(new Rect(innerX, y + 304f, innerW, 24f), rPrompt, left13, new Color(0.66f, 0.90f, 0.70f));
 
         if (isPopupOpen)
         {
@@ -1691,6 +1801,10 @@ public class GilliLauncher : MonoBehaviour
         else if (showMissedPopup)
         {
             DrawMissedShotPopup(scale);
+        }
+        else if (showPowerTipPopup)
+        {
+            DrawRightClickPowerPopup(scale);
         }
 
         GUI.matrix = prevMatrix;
